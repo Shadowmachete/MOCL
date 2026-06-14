@@ -1,0 +1,21 @@
+# Sample MOCL config file
+# Example shown is for a speech recognition model training config
+; all the comments
+// last one
+
+name = "config_file", ; comment at end of line
+
+config {
+  width = 15,
+  height = 10,
+  x = 5,
+  y = x,
+  z = x,
+  outline = true,
+  padding = [100 20 25 30],
+
+  table {
+    rows = 10,
+    cols = 5,
+  },
+},
