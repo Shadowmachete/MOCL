@@ -12,8 +12,8 @@ simply run:
 Or to install the latest development version, run:
 
     git clone https://github.com/Shadowmachete/mocl.git
-    cd mocl
-    idk how to install with uv
+    cd mocl/python
+    uv sync
 
 ## Tutorial
 
