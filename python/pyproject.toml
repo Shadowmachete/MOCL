@@ -11,5 +11,17 @@ dependencies = []
 requires = ["uv_build>=0.10.10,<0.11.0"]
 build-backend = "uv_build"
 
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
 [project.urls]
 Repository = "https://github.com/Shadowmachete/MOCL"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# mocl is installed editable into .venv by uv, but keep src on the path so the
+# suite also runs straight from a checkout without an install step.
+pythonpath = ["src"]
+addopts = "-ra"
