@@ -167,3 +167,31 @@ class TestListResolution:
             "b": 1,
             "l": [1, 1],
         }
+
+
+# --------------------------------------------------------------------------- #
+# Repeated-delimiter strings                                                   #
+# --------------------------------------------------------------------------- #
+class TestRepeatedDelimiterStrings:
+    """Strings opened by an odd run (> 1) of the same quote character.
+
+    An odd number of quotes opens a string whose body runs until that same run
+    reappears, so the body may hold lone quotes without escaping. This is the
+    form ``dumps`` now emits for a body containing ``"`` -- it lengthens the
+    delimiter by two until the run no longer occurs in the body -- so the
+    decoder has to read it back. Bodies here deliberately never start or end
+    with a quote, to isolate the run-matching logic from the separate question
+    of a delimiter sitting flush against a body quote.
+    """
+
+    @pytest.mark.parametrize(
+        "src, expected",
+        [
+            pytest.param('s = """hello""",', "hello", id="triple"),
+            pytest.param('s = """a "b" c""",', 'a "b" c', id="triple-lone-quotes"),
+            pytest.param('s = """a""b""",', 'a""b', id="triple-embedded-pair"),
+            pytest.param('s = """""x""""",', "x", id="quintuple"),
+        ],
+    )
+    def test_odd_delimiter_run_decodes_body(self, src, expected):
+        assert mocl.loads(src) == {"s": expected}

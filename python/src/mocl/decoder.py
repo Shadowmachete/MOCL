@@ -7,6 +7,9 @@ from __future__ import annotations
 import io
 import pathlib
 
+type MOCLValue = str | int | float | bool | list[MOCLValue]
+type MOCLTable = dict[str, MOCLValue | MOCLTable | MOCLPathExpr | MOCLBinopExpr]
+
 
 class MOCLDecodeError(ValueError):
     """Raised when the MOCL string parsed is invalid."""
@@ -20,10 +23,6 @@ class MOCLDecodeError(ValueError):
 
 class MOCLResolveError(ValueError):
     """Raised when resolving expressions."""
-
-
-type MOCLValue = str | int | float | bool | list[MOCLValue]
-type MOCLTable = dict[str, MOCLValue | MOCLTable | MOCLPathExpr]
 
 
 def _is_valid_number(n: str) -> bool:
@@ -86,17 +85,17 @@ def _is_valid_number(n: str) -> bool:
 
 
 def load(f: str | bytes | pathlib.Path | io.TextIOWrapper) -> MOCLTable:
-    """Parses named file as mocl and returns a dictionary
+    """Parses named file as MOCL and returns a dictionary
 
     Args:
         f: Path or a file descriptor to the file to open to read into single dict
 
     Returns:
-        Parsed mocl file represented as a dictionary
+        Parsed MOCL file represented as a dictionary
 
     Raises:
         TypeError -- When f is invalid type
-        MOCLDecodeError: Error while decoding mocl
+        MOCLDecodeError: Error while decoding MOCL
         FileNotFoundError -- When a non-existing file path is provided
     """
 
@@ -110,31 +109,32 @@ def load(f: str | bytes | pathlib.Path | io.TextIOWrapper) -> MOCLTable:
 
 
 def loads(s: str) -> MOCLTable:
-    """Parses string as mocl
+    """Parses string as MOCL
 
     Args:
         s: String to be parsed
 
     Returns:
-        Parsed mocl file represented as a dictionary
+        Parsed MOCL file represented as a dictionary
 
     Raises:
         TypeError -- When f is invalid type
-        MOCLDecodeError: Error while decoding mocl
+        MOCLDecodeError: Error while decoding MOCL
     """
 
     if not isinstance(s, str):
         raise TypeError("Expected a string type.")
 
-    parser = Parser(s)
-    parser.parse(parser.root)
+    decoder = Decoder(s)
+    decoder.parse(decoder.root)
 
-    MOCLPathExpr.resolve(parser.root)
+    MOCLPathExpr.resolve(decoder.root)
+    MOCLBinopExpr.resolve(decoder.root)
 
-    return parser.root
+    return decoder.root
 
 
-class Parser:
+class Decoder:
     def __init__(self, src: str) -> None:
         self.src = list(src)
         self.i: int = 0
@@ -191,41 +191,44 @@ class Parser:
                             self.i,
                         )
 
+                    parent[ident] = self.parse_val_or_obj(ident)
+
                     self._skip_whitespace()
 
-                    if self.src[self.i] == "=":
+                    while self.i < len(self.src) and self.src[self.i] in "+-*/":
+                        op = self.src[self.i]
                         self.i += 1
                         self._skip_whitespace()
+                        if self.src[self.i] == "{":
+                            if self.i >= len(self.src):
+                                raise MOCLDecodeError(
+                                    f"Missing object when trying to parse table {ident}",
+                                    self.src,
+                                    self.i,
+                                )
 
-                        if self.i >= len(self.src):
-                            raise MOCLDecodeError(
-                                f"Missing value when trying to parse field {ident}",
-                                self.src,
-                                self.i,
-                            )
+                            right = self.parse_obj()
 
-                        parent[ident] = self.parse_val()
-                    elif self.src[self.i] == "{":
-                        self.i += 1
+                            if self.i >= len(self.src) or self.src[self.i] != "}":
+                                raise MOCLDecodeError(
+                                    f"Missing close curly bracket at the end of table '{ident}'",
+                                    self.src,
+                                    self.i,
+                                )
+
+                            self.i += 1
+                        else:
+                            if self.i >= len(self.src):
+                                raise MOCLDecodeError(
+                                    f"Missing value when trying to parse field {ident}",
+                                    self.src,
+                                    self.i,
+                                )
+
+                            right = self.parse_val()
+
+                        parent[ident] = MOCLBinopExpr(parent[ident], right, op)
                         self._skip_whitespace()
-
-                        if self.i >= len(self.src):
-                            raise MOCLDecodeError(
-                                f"Missing object when trying to parse table {ident}",
-                                self.src,
-                                self.i,
-                            )
-
-                        parent[ident] = self.parse_obj()
-
-                        if self.i >= len(self.src) or self.src[self.i] != "}":
-                            raise MOCLDecodeError(
-                                f"Missing close curly bracket at the end of table '{ident}'",
-                                self.src,
-                                self.i,
-                            )
-
-                        self.i += 1
 
                     if self.i >= len(self.src) or self.src[self.i] != ",":
                         raise MOCLDecodeError(
@@ -240,6 +243,52 @@ class Parser:
                         f"Unexpected character '{c}'", self.src, self.i
                     )
             self.i += 1
+
+    def parse_val_or_obj(self, ident: str) -> MOCLValue | MOCLTable | MOCLPathExpr:
+        self._skip_whitespace()
+
+        if self.src[self.i] == "=":
+            self.i += 1
+            self._skip_whitespace()
+
+            if self.i >= len(self.src):
+                raise MOCLDecodeError(
+                    f"Missing value when trying to parse field {ident}",
+                    self.src,
+                    self.i,
+                )
+
+            return self.parse_val()
+
+        if self.src[self.i] == "{":
+            self.i += 1
+            self._skip_whitespace()
+
+            if self.i >= len(self.src):
+                raise MOCLDecodeError(
+                    f"Missing object when trying to parse table {ident}",
+                    self.src,
+                    self.i,
+                )
+
+            obj = self.parse_obj()
+
+            if self.i >= len(self.src) or self.src[self.i] != "}":
+                raise MOCLDecodeError(
+                    f"Missing close curly bracket at the end of table '{ident}'",
+                    self.src,
+                    self.i,
+                )
+
+            self.i += 1
+
+            return obj
+
+        raise MOCLDecodeError(
+            f"Missing either '{{' to signify table or '=' to signify field after '{ident}'",
+            self.src,
+            self.i,
+        )
 
     def parse_val(self) -> MOCLValue | MOCLTable | MOCLPathExpr:
         if self.i >= len(self.src):
@@ -371,38 +420,70 @@ class Parser:
         return res
 
     def parse_string(self) -> str:
-        str_start_char = self.src[self.i]
-        str_start = str_start_char
+        str_delim_char = self.src[self.i]
+        str_delim = str_delim_char
         self.i += 1
-        while self.src[self.i] == str_start_char:
-            str_start += self.src[self.i]
+        while self.src[self.i] == str_delim_char:
+            str_delim += self.src[self.i]
             self.i += 1
         res = ""
-        str_start_len = len(str_start)
-        if str_start_len % 2 == 0:
+        str_delim_len = len(str_delim)
+        if str_delim_len % 2 == 0:
             print(
-                f"Detected a string that starts with an even number of the same token {str_start_char}, assuming this is just an empty string."
+                f"Detected a string that starts with an even number of the same token {str_delim_char}, assuming this is just an empty string."
             )
             return res
-        while (
-            self.i < len(self.src)
-            and not (str_start_len == 1 and self.src[self.i] == str_start)
-            and not (
-                str_start_len > 1
-                and res[-str_start_len + 1 :] + self.src[self.i] != str_start
-            )
-        ):
-            res += self.src[self.i]
-            self.i += 1
+        _n_str_delim_met = 0
+        _in_quotes = False
+        while self.i < len(self.src):
+            c = self.src[self.i]
+
+            while c == str_delim_char:
+                res += c
+                self.i += 1
+
+                if self.i >= len(self.src):
+                    raise MOCLDecodeError(
+                        f"String starting with {str_delim} never terminated",
+                        self.src,
+                        self.i - 1,
+                    )
+
+                c = self.src[self.i]
+
+                if _in_quotes:
+                    _n_str_delim_met -= 1
+
+                    if _n_str_delim_met == 0:
+                        _in_quotes = False
+                        break
+                else:
+                    _n_str_delim_met += 1
+
+                    if self.i == len(self.src) or c != str_delim_char:
+                        if _n_str_delim_met % 2 == 0:
+                            # assuming we have an empty string inside the string
+                            _n_str_delim_met = 0
+                            break
+
+                        _in_quotes = True
+                        break
+
+            if str_delim_len == _n_str_delim_met:
+                break
+
+            if c != str_delim_char:
+                res += c
+                self.i += 1
 
         if self.i >= len(self.src):
             raise MOCLDecodeError(
-                f"String starting with {str_start} never terminated", self.src, self.i
+                f"String starting with {str_delim} never terminated",
+                self.src,
+                self.i - 1,
             )
 
-        self.i += 1
-
-        return res if str_start_len == 1 else res[: -str_start_len + 1]
+        return res[:-str_delim_len]
 
 
 class MOCLPathExpr:
@@ -413,9 +494,6 @@ class MOCLPathExpr:
     def __init__(self, path: str):
         self.path = path
         self.resolve_count = 0
-
-    def __str__(self) -> str:
-        return f"path expression {self.path}"
 
     def __repr__(self) -> str:
         return f"PathExpr({self.path})"
@@ -429,12 +507,32 @@ class MOCLPathExpr:
                 MOCLPathExpr.resolve_dict(global_d, v)
             elif isinstance(v, list):
                 MOCLPathExpr.resolve_list(global_d, local_d, k, v)
+            elif isinstance(v, MOCLBinopExpr):
+                MOCLPathExpr.resolve_binop_expr(global_d, local_d, k, v)
             elif isinstance(v, MOCLPathExpr):
                 local_d[k] = MOCLPathExpr.resolve_expr(global_d, local_d, k, v)
 
     @staticmethod
     def resolve_dict(global_d: MOCLTable, local_d: MOCLTable) -> None:
         MOCLPathExpr.resolve(global_d, local_d)
+
+    @staticmethod
+    def resolve_binop_expr(
+        global_d: MOCLTable, local_d: MOCLTable, k: str, v: MOCLBinopExpr
+    ) -> None:
+        def resolve_binop_expr_side(
+            s: MOCLValue | MOCLPathExpr | MOCLBinopExpr | MOCLTable,
+        ) -> MOCLValue | MOCLBinopExpr | MOCLTable:
+            if isinstance(s, MOCLBinopExpr):
+                MOCLPathExpr.resolve_binop_expr(global_d, local_d, k, s)
+            elif isinstance(s, MOCLPathExpr):
+                return MOCLPathExpr.resolve_expr(global_d, local_d, k, s)
+            elif isinstance(s, dict):
+                MOCLPathExpr.resolve_dict(global_d, s)
+            return s
+
+        v.left = resolve_binop_expr_side(v.left)
+        v.right = resolve_binop_expr_side(v.right)
 
     @staticmethod
     def resolve_list(global_d: MOCLTable, local_d: MOCLTable, k: str, v: list) -> None:
@@ -455,12 +553,12 @@ class MOCLPathExpr:
     @staticmethod
     def resolve_expr(
         global_d: MOCLTable, local_d: MOCLTable, k: str, v: MOCLPathExpr
-    ) -> MOCLValue:
+    ) -> MOCLValue | MOCLBinopExpr:
         v.resolve_count += 1
 
         if v.resolve_count > MOCLPathExpr.RESOLVE_RECURSE_LIMIT:
             raise MOCLResolveError(
-                f"Reached resolution loop limit of {MOCLPathExpr.RESOLVE_RECURSE_LIMIT} resolves. Mutual reference likely in {v}",
+                f"Reached resolution loop limit of {MOCLPathExpr.RESOLVE_RECURSE_LIMIT} resolves. Mutual reference likely in {v}"
             )
 
         path = v.path.split(".")
@@ -528,3 +626,93 @@ class MOCLPathExpr:
         raise MOCLResolveError(
             f"Cannot find value when resolving {k}: {'.'.join(path)}"
         )
+
+
+class MOCLBinopExpr:
+    """Unresolved binary operand expression"""
+
+    def __init__(
+        self,
+        left: MOCLValue | MOCLPathExpr | MOCLBinopExpr | MOCLTable,
+        right: MOCLValue | MOCLPathExpr | MOCLBinopExpr | MOCLTable,
+        op: str,
+    ):
+        self.left = left
+        self.right = right
+        self.op = op
+
+    def __repr__(self) -> str:
+        return f"BinopExpr({self.left}, {self.op}, {self.right})"
+
+    @staticmethod
+    def resolve(d: MOCLTable) -> None:
+        for k, v in d.items():
+            if isinstance(v, dict):
+                MOCLBinopExpr.resolve(v)
+            elif isinstance(v, MOCLBinopExpr):
+                d[k] = MOCLBinopExpr.resolve_expr(v)
+
+    @staticmethod
+    def resolve_expr(binop: MOCLBinopExpr) -> MOCLValue:
+        assert isinstance(binop, MOCLBinopExpr)
+
+        left = binop.left
+        if isinstance(left, MOCLBinopExpr):
+            left = MOCLBinopExpr.resolve_expr(left)
+
+        right = binop.right
+        if isinstance(right, MOCLBinopExpr):
+            right = MOCLBinopExpr.resolve_expr(right)
+
+        if isinstance(left, MOCLPathExpr) or isinstance(right, MOCLPathExpr):
+            raise MOCLResolveError(
+                "Something went wrong. Should have resolved all path expressions before handling binop expressions"
+            )
+
+        if (
+            isinstance(left, dict)
+            or isinstance(right, dict)
+            or isinstance(left, list)
+            or isinstance(right, list)
+            or type(left) is bool
+            or type(right) is bool
+        ):
+            raise MOCLResolveError(
+                "Binary operations in mocl only support numerals (int, float) and strings, got at least one dict / list / bool"
+            )
+
+        if (isinstance(left, str) and not isinstance(right, str)) or (
+            not isinstance(left, str) and isinstance(right, str)
+        ):
+            raise MOCLResolveError(
+                "Binary operations in mocl are only valid between 2 strings or between 2 numeric types (int, float)"
+            )
+
+        if isinstance(left, str) and isinstance(right, str):
+            if binop.op != "+":
+                raise MOCLResolveError(
+                    f"Strings can only be concatenated with '+', got '{binop.op}'"
+                )
+            return left + right
+
+        assert not isinstance(left, str) and not isinstance(right, str)
+
+        match binop.op:
+            case "+":
+                return left + right
+            case "-":
+                return left - right
+            case "*":
+                return left * right
+            case "/":
+                if isinstance(left, int) and isinstance(right, int):
+                    try:
+                        return left // right
+                    except ZeroDivisionError:
+                        raise MOCLResolveError("Integer division by 0")
+
+                try:
+                    return left / right
+                except ZeroDivisionError:
+                    raise MOCLResolveError("Float division by 0")
+        return ""

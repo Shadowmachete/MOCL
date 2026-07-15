@@ -32,5 +32,5 @@ trainer {
   max_epochs = 20,
   logger = false,
 
-  save_dir = "runs/",
+  save_dir = "runs/" + name,
 },
